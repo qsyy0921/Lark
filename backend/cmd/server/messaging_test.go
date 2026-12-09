@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,8 +15,10 @@ import (
 type messageStore struct {
 	domain.ConversationRepository
 	domain.MessageRepository
+	mu           sync.Mutex
 	conversation domain.Conversation
 	member       domain.Member
+	peer         domain.Member
 	messages     map[string]domain.Message
 }
 
@@ -43,13 +46,31 @@ func (testProfiles) ReadProfiles(_ context.Context, ids []string) (map[string]do
 }
 
 func (s *messageStore) MemberState(_ context.Context, id, actor string) (domain.Conversation, domain.Member, error) {
-	if id != s.conversation.ID || actor != s.member.UserID {
-		return domain.Conversation{}, domain.Member{}, shared.NewError(shared.ConversationForbidden)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == s.conversation.ID {
+		for _, m := range []domain.Member{s.member, s.peer} {
+			if m.UserID != "" && actor == m.UserID {
+				return s.conversation, m, nil
+			}
+		}
 	}
-	return s.conversation, s.member, nil
+	return domain.Conversation{}, domain.Member{}, shared.NewError(shared.ConversationForbidden)
+}
+
+func (s *messageStore) ListMembers(context.Context, string) ([]domain.Member, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	members := []domain.Member{s.member}
+	if s.peer.UserID != "" {
+		members = append(members, s.peer)
+	}
+	return members, nil
 }
 
 func (s *messageStore) FindByClient(_ context.Context, id, actor, clientID string) (domain.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, message := range s.messages {
 		if message.ConversationID == id && *message.SenderID == actor && *message.ClientMsgID == clientID {
 			return message, nil
@@ -59,25 +80,37 @@ func (s *messageStore) FindByClient(_ context.Context, id, actor, clientID strin
 }
 
 func (s *messageStore) NextSequence(_ context.Context, _ string, preview string, _ time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.conversation.LastSeq++
 	s.conversation.LastMsgPreview = preview
 	return s.conversation.LastSeq, nil
 }
 
 func (s *messageStore) InsertMessage(_ context.Context, message domain.Message) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.messages[message.ID] = message
 	return nil
 }
 
 func (s *messageStore) AdvanceRead(_ context.Context, id, actor string, seq int64, _ time.Time) (bool, error) {
-	if id == s.conversation.ID && actor == s.member.UserID && seq > s.member.LastReadSeq {
-		s.member.LastReadSeq = seq
-		return true, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == s.conversation.ID {
+		for _, member := range []*domain.Member{&s.member, &s.peer} {
+			if actor == member.UserID && seq > member.LastReadSeq {
+				member.LastReadSeq = seq
+				return true, nil
+			}
+		}
 	}
 	return false, nil
 }
 
 func (s *messageStore) FindMessage(_ context.Context, id string) (domain.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	m, ok := s.messages[id]
 	if !ok {
 		return m, shared.NewError(shared.NotFound)
@@ -88,6 +121,8 @@ func (s *messageStore) FindMessage(_ context.Context, id string) (domain.Message
 func (s *messageStore) LockConversation(context.Context, string) error { return nil }
 
 func (s *messageStore) RevokeMessage(_ context.Context, id string, payload json.RawMessage, now time.Time) (domain.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	m := s.messages[id]
 	m.Content, m.RevokedAt = payload, &now
 	s.messages[id] = m
@@ -95,6 +130,8 @@ func (s *messageStore) RevokeMessage(_ context.Context, id string, payload json.
 }
 
 func (s *messageStore) ReplaceLastPreview(_ context.Context, _ string, seq int64, preview string, _ time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if seq == s.conversation.LastSeq {
 		s.conversation.LastMsgPreview = preview
 	}

@@ -11,6 +11,7 @@ type Service struct {
 	Conversations domain.ConversationRepository
 	Messages      domain.MessageRepository
 	Profiles      domain.UserProfileReader
+	Presence      domain.PresenceReader
 	Tx            shared.TxManager
 	Clock         shared.Clock
 	IDs           shared.IDGenerator
@@ -153,15 +154,43 @@ func (s *Service) ListMembers(ctx context.Context, actor, conversationID string)
 	if err != nil {
 		return nil, err
 	}
-	profiles, err := s.Profiles.ReadProfiles(ctx, memberIDs(members))
+	ids := memberIDs(members)
+	profiles, err := s.Profiles.ReadProfiles(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
+	var online map[string]bool
+	if s.Presence != nil {
+		online, err = s.Presence.OnlineUsers(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
 	items := make([]domain.MemberView, 0, len(members))
 	for _, member := range members {
-		items = append(items, domain.MemberView{Member: member, Profile: profileFor(profiles, member.UserID)})
+		items = append(items, domain.MemberView{Member: member, Profile: profileFor(profiles, member.UserID), Online: online[member.UserID]})
 	}
 	return items, nil
+}
+
+func (s *Service) Typing(ctx context.Context, actor, conversationID string) error {
+	c, _, err := s.memberState(ctx, actor, conversationID)
+	if err != nil {
+		return err
+	}
+	members, err := s.Conversations.ListMembers(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	profiles, err := s.Profiles.ReadProfiles(ctx, []string{actor})
+	if err != nil {
+		return err
+	}
+	s.Events.Publish(ctx, domain.TypingStarted{
+		ConversationID: c.ID, UserID: actor, DisplayName: profileFor(profiles, actor).DisplayName,
+		MemberIDs: memberIDs(members), ExcludeConnID: domain.SourceConnID(ctx),
+	})
+	return nil
 }
 
 func (s *Service) InviteMembers(ctx context.Context, actor, conversationID string, userIDs []string) error {

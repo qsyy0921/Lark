@@ -1,13 +1,13 @@
 package interfaces
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
 
 	"demolark/internal/messaging/application"
 	"demolark/internal/messaging/domain"
+	"demolark/internal/messaging/wire"
 	"demolark/internal/platform/httpapi"
 	"demolark/internal/shared"
 
@@ -29,37 +29,24 @@ func RegisterRoutes(secured *gin.RouterGroup, service *application.Service) {
 	secured.POST("/messages/:id/revoke", h.revoke)
 }
 
-type userSnapshot struct {
-	ID          string `json:"id"`
-	DisplayName string `json:"display_name"`
-	AvatarURL   string `json:"avatar_url"`
-}
-
-func snapshot(user *domain.UserProfile) *userSnapshot {
-	if user == nil {
-		return nil
-	}
-	return &userSnapshot{ID: user.ID, DisplayName: user.DisplayName, AvatarURL: user.AvatarURL}
-}
-
 type conversationResponse struct {
-	ID             string        `json:"id"`
-	Type           string        `json:"type"`
-	Name           string        `json:"name"`
-	AvatarURL      string        `json:"avatar_url"`
-	LastSeq        int64         `json:"last_seq"`
-	LastReadSeq    int64         `json:"last_read_seq"`
-	UnreadCount    int64         `json:"unread_count"`
-	LastMsgPreview string        `json:"last_msg_preview"`
-	LastMessageAt  time.Time     `json:"last_message_at"`
-	PeerUser       *userSnapshot `json:"peer_user,omitempty"`
+	ID             string             `json:"id"`
+	Type           string             `json:"type"`
+	Name           string             `json:"name"`
+	AvatarURL      string             `json:"avatar_url"`
+	LastSeq        int64              `json:"last_seq"`
+	LastReadSeq    int64              `json:"last_read_seq"`
+	UnreadCount    int64              `json:"unread_count"`
+	LastMsgPreview string             `json:"last_msg_preview"`
+	LastMessageAt  time.Time          `json:"last_message_at"`
+	PeerUser       *wire.UserSnapshot `json:"peer_user,omitempty"`
 }
 
 func conversationDTO(c domain.ConversationSummary) conversationResponse {
 	return conversationResponse{
 		ID: c.ID, Type: c.Type, Name: c.Name, AvatarURL: c.AvatarURL,
 		LastSeq: c.LastSeq, LastReadSeq: c.LastReadSeq, UnreadCount: c.UnreadCount,
-		LastMsgPreview: c.LastMsgPreview, LastMessageAt: c.LastMessageAt.UTC(), PeerUser: snapshot(c.Peer),
+		LastMsgPreview: c.LastMsgPreview, LastMessageAt: c.LastMessageAt.UTC(), PeerUser: wire.Snapshot(c.Peer),
 	}
 }
 
@@ -124,7 +111,7 @@ func (h handler) members(c *gin.Context) {
 	items := make([]memberResponse, 0, len(members))
 	for _, m := range members {
 		items = append(items, memberResponse{
-			UserID: m.UserID, DisplayName: m.Profile.DisplayName, AvatarURL: m.Profile.AvatarURL, Role: m.Role,
+			UserID: m.UserID, DisplayName: m.Profile.DisplayName, AvatarURL: m.Profile.AvatarURL, Role: m.Role, Online: m.Online,
 		})
 	}
 	httpapi.OK(c, http.StatusOK, gin.H{"items": items})
@@ -142,34 +129,6 @@ func (h handler) invite(c *gin.Context) {
 		return
 	}
 	httpapi.OK(c, http.StatusOK, gin.H{})
-}
-
-type messageResponse struct {
-	ID             string          `json:"id"`
-	ConversationID string          `json:"conversation_id"`
-	Seq            int64           `json:"seq"`
-	ClientMsgID    *string         `json:"client_msg_id"`
-	SenderID       *string         `json:"sender_id"`
-	Sender         *userSnapshot   `json:"sender"`
-	MsgType        string          `json:"msg_type"`
-	Content        json.RawMessage `json:"content"`
-	ReplyToMsgID   *string         `json:"reply_to_msg_id"`
-	RevokedAt      *time.Time      `json:"revoked_at"`
-	CreatedAt      time.Time       `json:"created_at"`
-	UpdatedAt      time.Time       `json:"updated_at"`
-}
-
-func messageDTO(m domain.MessageView) messageResponse {
-	var revokedAt *time.Time
-	if m.RevokedAt != nil {
-		utc := m.RevokedAt.UTC()
-		revokedAt = &utc
-	}
-	return messageResponse{
-		ID: m.ID, ConversationID: m.ConversationID, Seq: m.Seq, ClientMsgID: m.ClientMsgID, SenderID: m.SenderID,
-		Sender: snapshot(m.Sender), MsgType: m.MsgType, Content: m.Content, ReplyToMsgID: m.ReplyToMsgID,
-		RevokedAt: revokedAt, CreatedAt: m.CreatedAt.UTC(), UpdatedAt: m.UpdatedAt.UTC(),
-	}
 }
 
 func (h handler) messages(c *gin.Context) {
@@ -205,20 +164,15 @@ func (h handler) messages(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	items := make([]messageResponse, 0, len(messages))
+	items := make([]wire.Message, 0, len(messages))
 	for _, message := range messages {
-		items = append(items, messageDTO(message))
+		items = append(items, wire.MessageDTO(message))
 	}
 	httpapi.OK(c, http.StatusOK, gin.H{"items": items, "has_more": hasMore})
 }
 
 func (h handler) send(c *gin.Context) {
-	var input struct {
-		ClientMsgID  string          `json:"client_msg_id"`
-		MsgType      string          `json:"msg_type"`
-		Content      json.RawMessage `json:"content"`
-		ReplyToMsgID *string         `json:"reply_to_msg_id"`
-	}
+	var input wire.SendMessage
 	if !httpapi.DecodeJSON(c, &input) {
 		return
 	}
@@ -229,7 +183,7 @@ func (h handler) send(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	httpapi.OK(c, http.StatusCreated, gin.H{"message": messageDTO(result)})
+	httpapi.OK(c, http.StatusCreated, gin.H{"message": wire.MessageDTO(result)})
 }
 
 func (h handler) read(c *gin.Context) {
@@ -256,5 +210,5 @@ func (h handler) revoke(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	httpapi.OK(c, http.StatusOK, gin.H{"message": messageDTO(message)})
+	httpapi.OK(c, http.StatusOK, gin.H{"message": wire.MessageDTO(message)})
 }

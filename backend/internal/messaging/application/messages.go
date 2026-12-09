@@ -40,7 +40,7 @@ func (s *Service) SendMessage(ctx context.Context, actor, conversationID string,
 	}
 
 	var view domain.MessageView
-	var created bool
+	var recipients []string
 	err = s.Tx.WithinTx(ctx, func(ctx context.Context) error {
 		c, _, err := s.memberState(ctx, actor, conversationID)
 		if err != nil {
@@ -49,7 +49,9 @@ func (s *Service) SendMessage(ctx context.Context, actor, conversationID string,
 		message, err := s.Messages.FindByClient(ctx, c.ID, actor, input.ClientMsgID)
 		if shared.HasCode(err, shared.NotFound) {
 			message, err = s.insertMessage(ctx, actor, c.ID, input, preview)
-			created = err == nil
+			if err == nil {
+				recipients, err = s.recipients(ctx, c.ID)
+			}
 		}
 		if err != nil {
 			return err
@@ -73,8 +75,8 @@ func (s *Service) SendMessage(ctx context.Context, actor, conversationID string,
 	if err != nil {
 		return domain.MessageView{}, err
 	}
-	if created {
-		s.Events.Publish(ctx, domain.MessageSent{Message: view})
+	if recipients != nil {
+		s.Events.Publish(ctx, domain.MessageSent{Message: view, MemberIDs: recipients, ExcludeConnID: domain.SourceConnID(ctx)})
 	}
 	return view, nil
 }
@@ -140,7 +142,9 @@ func (s *Service) MarkRead(ctx context.Context, actor, conversationID string, se
 	}
 	advanced, err := s.Conversations.AdvanceRead(ctx, c.ID, actor, seq, s.Clock.Now())
 	if err == nil && advanced {
-		s.Events.Publish(ctx, domain.ReadCursorAdvanced{ConversationID: c.ID, UserID: actor, LastReadSeq: seq})
+		s.Events.Publish(ctx, domain.ReadCursorAdvanced{
+			ConversationID: c.ID, UserID: actor, LastReadSeq: seq, ExcludeConnID: domain.SourceConnID(ctx),
+		})
 	}
 	return err
 }
@@ -151,7 +155,7 @@ func (s *Service) RevokeMessage(ctx context.Context, actor, messageID string) (d
 		return domain.MessageView{}, err
 	}
 	var view domain.MessageView
-	changed := false
+	var recipients []string
 	err = s.Tx.WithinTx(ctx, func(ctx context.Context) error {
 		message, err := s.Messages.FindMessage(ctx, id)
 		if err != nil {
@@ -184,7 +188,10 @@ func (s *Service) RevokeMessage(ctx context.Context, actor, messageID string) (d
 			if err := s.Conversations.ReplaceLastPreview(ctx, c.ID, message.Seq, domain.RevokedPreview, now); err != nil {
 				return err
 			}
-			changed = true
+			recipients, err = s.recipients(ctx, c.ID)
+			if err != nil {
+				return err
+			}
 		}
 		view, err = s.messageView(ctx, message)
 		return err
@@ -192,10 +199,18 @@ func (s *Service) RevokeMessage(ctx context.Context, actor, messageID string) (d
 	if err != nil {
 		return domain.MessageView{}, err
 	}
-	if changed {
-		s.Events.Publish(ctx, domain.MessageUpdated{Message: view})
+	if recipients != nil {
+		s.Events.Publish(ctx, domain.MessageUpdated{Message: view, MemberIDs: recipients})
 	}
 	return view, nil
+}
+
+func (s *Service) recipients(ctx context.Context, conversationID string) ([]string, error) {
+	members, err := s.Conversations.ListMembers(ctx, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	return memberIDs(members), nil
 }
 
 func (s *Service) messageView(ctx context.Context, message domain.Message) (domain.MessageView, error) {

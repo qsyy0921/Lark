@@ -44,6 +44,16 @@ type ConversationSummary struct {
 type MemberView struct {
 	Member
 	Profile UserProfile
+	Online  bool
+}
+
+type PresenceReader interface {
+	OnlineUsers(ctx context.Context, userIDs []string) (map[string]bool, error)
+}
+
+type PresenceWriter interface {
+	Touch(ctx context.Context, userID, connID string) error
+	Remove(ctx context.Context, userID, connID string) error
 }
 
 func BuildDirectKey(userA, userB string) (string, error) {

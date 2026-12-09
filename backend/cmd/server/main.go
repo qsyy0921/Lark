@@ -17,6 +17,7 @@ import (
 	messaging "demolark/internal/messaging/application"
 	messagingDomain "demolark/internal/messaging/domain"
 	messagingInfra "demolark/internal/messaging/infrastructure"
+	"demolark/internal/messaging/infrastructure/realtime"
 	messagingHTTP "demolark/internal/messaging/interfaces"
 	"demolark/internal/platform/httpapi"
 	"demolark/internal/platform/postgres"
@@ -59,24 +60,58 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Tx: tx, IDs: ids, Clock: clock, AccessTTL: cfg.AccessTokenTTL, RefreshTTL: cfg.RefreshTokenTTL, TicketTTL: cfg.WSTicketTTL,
 	}
 	messages := messagingInfra.PostgresRepository{Pool: pool}
+	hub := realtime.NewHub(cfg.WSSendBuffer, cfg.WSWriteTimeout)
+	dispatcher := realtime.NewRedisDispatcher(cache, hub, cfg.NodeID, cfg.RedisDispatchChannel, clock, logger)
+	presence := realtime.RedisPresence{Client: cache, TTL: cfg.PresenceTTL}
+	events := &shared.InMemoryEventBus{}
+	dispatcher.BindEvents(events)
 	chat := &messaging.Service{
-		Conversations: messages, Messages: messages, Profiles: profileReader{identity: auth},
-		Tx: tx, IDs: ids, Clock: clock, Events: &shared.InMemoryEventBus{},
+		Conversations: messages, Messages: messages, Profiles: profileReader{identity: auth}, Presence: presence,
+		Tx: tx, IDs: ids, Clock: clock, Events: events,
 	}
+	ws := &messagingHTTP.WebSocket{
+		Service: chat, ConsumeTicket: auth.ConsumeTicket, Hub: hub, Presence: presence,
+		Clock: clock, Logger: logger, HeartbeatTimeout: cfg.WSHeartbeatTimeout,
+		AllowedOrigins: cfg.WSAllowedOrigins, Production: cfg.Production,
+	}
+	subCtx, stopSubscription := context.WithCancel(ctx)
+	subDone := make(chan struct{})
+	go func() {
+		defer close(subDone)
+		dispatcher.Start(subCtx)
+	}()
+	defer func() {
+		stopSubscription()
+		<-subDone
+	}()
 	server := &http.Server{
 		Addr: cfg.AppAddr,
 		Handler: newRouter(logger, auth, chat, pool.Ping, func(ctx context.Context) error {
+			if !dispatcher.Ready() {
+				return errors.New("Redis dispatch subscription is unavailable")
+			}
 			return cache.Ping(ctx).Err()
-		}),
+		}, ws),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       time.Minute,
 	}
-	return serve(ctx, logger, server)
+	return serve(ctx, logger, server, func() error {
+		stopSubscription()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.WSWriteTimeout+12*time.Second)
+		defer cancel()
+		err := hub.Shutdown(shutdownCtx)
+		select {
+		case <-subDone:
+			return err
+		case <-shutdownCtx.Done():
+			return errors.Join(err, shutdownCtx.Err())
+		}
+	})
 }
 
-func serve(ctx context.Context, logger *slog.Logger, server *http.Server) error {
+func serve(ctx context.Context, logger *slog.Logger, server *http.Server, shutdownRealtime func() error) error {
 	result := make(chan error, 1)
 	go func() {
 		logger.Info("http server listening", "addr", server.Addr)
@@ -85,31 +120,35 @@ func serve(ctx context.Context, logger *slog.Logger, server *http.Server) error 
 	select {
 	case err := <-result:
 		if errors.Is(err, http.ErrServerClosed) {
-			return nil
+			err = nil
 		}
-		return err
+		return errors.Join(err, shutdownRealtime())
 	case <-ctx.Done():
+		realtimeErr := shutdownRealtime()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			_ = server.Close()
-			return err
+			return errors.Join(realtimeErr, err)
 		}
 		if err := <-result; !errors.Is(err, http.ErrServerClosed) {
-			return err
+			return errors.Join(realtimeErr, err)
 		}
-		return nil
+		return realtimeErr
 	}
 }
 
 func newRouter(logger *slog.Logger, auth *identity.Service, chat *messaging.Service,
-	pingPostgres, pingRedis func(context.Context) error,
+	pingPostgres, pingRedis func(context.Context) error, ws *messagingHTTP.WebSocket,
 ) *gin.Engine {
 	router := gin.New()
 	router.RedirectTrailingSlash = false
 	router.Use(httpapi.RequestIDMiddleware(shared.UUIDv7Generator{}), httpapi.AccessLogMiddleware(logger), httpapi.RecoveryMiddleware(logger))
 	router.NoRoute(func(c *gin.Context) { httpapi.Fail(c, shared.NewError(shared.NotFound)) })
 	httpapi.RegisterProbes(router, pingPostgres, pingRedis)
+	if ws != nil {
+		router.GET("/ws", ws.Connect)
+	}
 	public := router.Group("/api/v1")
 	secured := router.Group("/api/v1", httpapi.RequireAuth(auth.Authenticate))
 	identityHTTP.RegisterRoutes(public, secured, auth)

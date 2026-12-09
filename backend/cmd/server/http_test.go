@@ -17,7 +17,7 @@ func TestHTTPContracts(t *testing.T) {
 	identity, _ := identityFixture()
 	messaging, _, _ := messagingFixture()
 	router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), identity, messaging,
-		func(context.Context) error { return nil }, func(context.Context) error { return nil })
+		func(context.Context) error { return nil }, func(context.Context) error { return nil }, nil)
 	request := func(method, target, body, token, requestID string, status int, code string) map[string]any {
 		t.Helper()
 		req := httptest.NewRequest(method, target, strings.NewReader(body))

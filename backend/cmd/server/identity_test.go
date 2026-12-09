@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,13 +28,14 @@ func (immediateTx) WithinTx(ctx context.Context, fn func(context.Context) error)
 }
 
 type identityStore struct {
+	ticketMu sync.Mutex
 	users    map[string]domain.User
 	sessions map[string]domain.RefreshSession
 	tickets  map[string]string
 }
 
 func identityFixture() (*identity.Service, *identityStore) {
-	store := &identityStore{map[string]domain.User{}, map[string]domain.RefreshSession{}, map[string]string{}}
+	store := &identityStore{users: map[string]domain.User{}, sessions: map[string]domain.RefreshSession{}, tickets: map[string]string{}}
 	return &identity.Service{
 		Users: store, Sessions: store, Tickets: store, Tx: immediateTx{},
 		Passwords: infrastructure.BcryptPasswords{},
@@ -102,6 +104,8 @@ func (s *identityStore) RevokeSession(_ context.Context, id, hash string, now ti
 }
 
 func (s *identityStore) SaveTicket(_ context.Context, ticket, id string, ttl time.Duration) error {
+	s.ticketMu.Lock()
+	defer s.ticketMu.Unlock()
 	if ttl != 30*time.Second {
 		return shared.NewError(shared.InternalError)
 	}
@@ -110,6 +114,8 @@ func (s *identityStore) SaveTicket(_ context.Context, ticket, id string, ttl tim
 }
 
 func (s *identityStore) ConsumeTicket(_ context.Context, ticket string) (string, error) {
+	s.ticketMu.Lock()
+	defer s.ticketMu.Unlock()
 	id, exists := s.tickets[ticket]
 	if !exists {
 		return "", shared.NewError(shared.Unauthorized)

@@ -98,17 +98,25 @@ type MessageRepository interface {
 	RevokeMessage(ctx context.Context, id string, content json.RawMessage, now time.Time) (Message, error)
 }
 
-type MessageSent struct{ Message MessageView }
+type MessageSent struct {
+	Message       MessageView
+	MemberIDs     []string
+	ExcludeConnID string
+}
 
 func (MessageSent) EventName() string { return "MessageSent" }
 
-type MessageUpdated struct{ Message MessageView }
+type MessageUpdated struct {
+	Message   MessageView
+	MemberIDs []string
+}
 
 func (MessageUpdated) EventName() string { return "MessageUpdated" }
 
 type ReadCursorAdvanced struct {
 	ConversationID, UserID string
 	LastReadSeq            int64
+	ExcludeConnID          string
 }
 
 func (ReadCursorAdvanced) EventName() string { return "ReadCursorAdvanced" }

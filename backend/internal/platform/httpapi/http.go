@@ -103,6 +103,11 @@ func OK(c *gin.Context, status int, data any) {
 }
 
 func Fail(c *gin.Context, err error) {
+	status, code, message := ErrorResponse(err)
+	failWithStatus(c, status, code, message)
+}
+
+func ErrorResponse(err error) (int, shared.ErrorCode, string) {
 	code := shared.CodeOf(err)
 	status := http.StatusInternalServerError
 	message := "Internal server error"
@@ -126,7 +131,7 @@ func Fail(c *gin.Context, err error) {
 	default:
 		code = shared.InternalError
 	}
-	failWithStatus(c, status, code, message)
+	return status, code, message
 }
 
 func failWithStatus(c *gin.Context, status int, code shared.ErrorCode, message string) {
