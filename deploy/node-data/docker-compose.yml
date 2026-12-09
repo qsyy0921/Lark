@@ -1,0 +1,83 @@
+name: demolark-data
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: demolark-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-demolark}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-demolark_dev_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-lark_dev}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - "5432:5432"
+    volumes:
+      - demolark_pg_data:/var/lib/postgresql/data
+      - ./init-dbs.sql:/docker-entrypoint-initdb.d/01-init-dbs.sql:ro
+      - ../../backend/migrations/000001_init.up.sql:/docker-entrypoint-initdb.d/02-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-demolark} -d ${POSTGRES_DB:-lark_dev}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - demolark-net
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: demolark-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:-demolark_redis_2026}
+      - --io-threads
+      - "4"
+    ports:
+      - "6379:6379"
+    volumes:
+      - demolark_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-demolark_redis_2026}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - demolark-net
+
+  minio:
+    image: quay.io/minio/minio:RELEASE.2025-06-13T11-33-47Z
+    container_name: demolark-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-demolark_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-demolark_minio_2026}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - demolark_minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    networks:
+      - demolark-net
+
+volumes:
+  demolark_pg_data:
+  demolark_redis_data:
+  demolark_minio_data:
+
+networks:
+  demolark-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.254.130.0/24

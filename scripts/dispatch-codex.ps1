@@ -53,6 +53,7 @@ if ([string]::IsNullOrWhiteSpace($ResumeSessionId)) {
         $extraDirs = @(
             (Join-Path $env:USERPROFILE 'go'),
             (Join-Path $env:LOCALAPPDATA 'go-build'),
+            'F:\CodexMoved\go_build_cache',
             (Join-Path $env:LOCALAPPDATA 'pnpm')
         )
         foreach ($d in $extraDirs) {
