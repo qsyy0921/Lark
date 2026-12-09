@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CodexTaskReport",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "taskId",
+    "status",
+    "summary",
+    "changedFiles",
+    "testsRun",
+    "risks"
+  ],
+  "properties": {
+    "taskId": {
+      "type": "string",
+      "description": "本次执行的任务契约编号，例如 M1-a"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["DONE", "PARTIAL", "BLOCKED"],
+      "description": "真实完成状态；未跑通全部验收测试不得填 DONE"
+    },
+    "summary": {
+      "type": "string",
+      "description": "简洁中文总结本次实现的关键设计点与改动"
+    },
+    "changedFiles": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "相对仓库根目录的新增或修改文件清单"
+    },
+    "testsRun": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command", "passed", "details"],
+        "properties": {
+          "command": { "type": "string" },
+          "passed": { "type": "boolean" },
+          "details": { "type": "string" }
+        }
+      },
+      "description": "真实执行过的构建/测试命令及结果"
+    },
+    "risks": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "遗留风险、待确认边界或需要总控重点审查的点"
+    }
+  }
+}
